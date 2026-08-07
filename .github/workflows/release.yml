@@ -6,12 +6,26 @@ permissions:
 on:
   push:
     branches: [main]
-
-  # need this so I can trigger builds manually via website
+  pull_request:
   workflow_dispatch:
 
 jobs:
+  validate-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+      - name: Install toolchains
+        uses: jdx/mise-action@v4
+        with:
+          install: true
+          cache: true
+      - name: Run host-independent validation
+        run: ./scripts/test.sh
+
   build:
+    needs: validate-linux
     runs-on: macos-15
 
     steps:
@@ -25,34 +39,44 @@ jobs:
           install: true
           cache: true
 
-      - name: Build release binary
-        run: cargo build --release --locked
+      - name: Assert ARM64 macOS runner
+        run: test "$(uname -s)" = Darwin && test "$(uname -m)" = arm64
 
-      - name: Set short git commit SHA
+      - name: Set reproducible build provenance
         id: vars
         run: |
-          echo "SHA_SHORT=$(git rev-parse --short ${{ github.sha }})" >> $GITHUB_ENV
-          echo "BUILD_DATE=$(date +'%Y-%m-%d')"                       >> $GITHUB_ENV
+          echo "SHA_SHORT=$(git rev-parse --short ${{ github.sha }})" >> "$GITHUB_ENV"
+          echo "VIBER_GIT_SHA=${{ github.sha }}"                       >> "$GITHUB_ENV"
+          echo "VIBER_BUILD_DATE=$(date -u +'%Y-%m-%d')"               >> "$GITHUB_ENV"
+
+      - name: Validate source
+        run: |
+          ./scripts/test.sh
+          rustup target add aarch64-apple-darwin
+          cargo check --target aarch64-apple-darwin --all-targets
+
+      - name: Build release binary
+        run: cargo build --release --locked
 
       - name: Package binary
         run: |
           cd target/release
-          zip vibe-macos-arm64.zip vibe
+          zip viber-macos-arm64.zip viber
 
       - name: Upload branch binary
         if: github.ref != 'refs/heads/main'
         uses: actions/upload-artifact@v4
         with:
-          name: vibe-${{ env.BUILD_DATE }}-${{ env.SHA_SHORT }}.zip
-          path: target/release/vibe-macos-arm64.zip
+          name: viber-${{ env.VIBER_BUILD_DATE }}-${{ env.SHA_SHORT }}.zip
+          path: target/release/viber-macos-arm64.zip
 
       - name: Create sha release
         if: github.ref == 'refs/heads/main'
         run: |
-          gh release create "${{ env.BUILD_DATE }}-${{ env.SHA_SHORT }}" \
-            --title "${{ env.BUILD_DATE }}-${{ env.SHA_SHORT }}" \
+          gh release create "${{ env.VIBER_BUILD_DATE }}-${{ env.SHA_SHORT }}" \
+            --title "${{ env.VIBER_BUILD_DATE }}-${{ env.SHA_SHORT }}" \
             --notes "Built from commit ${{ github.sha }}" \
-            target/release/vibe-macos-arm64.zip
+            target/release/viber-macos-arm64.zip
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -69,6 +93,6 @@ jobs:
             --title "Latest" \
             --notes "Built from commit ${{ github.sha }}" \
             --prerelease \
-            target/release/vibe-macos-arm64.zip
+            target/release/viber-macos-arm64.zip
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

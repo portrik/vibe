@@ -2,27 +2,41 @@
 # Base provisioning script that installs mise-en-place and sets up VM disk.
 set -euxo pipefail
 
-image_history=/root/vibe-image-history.txt
+image_history=/root/viber-image-history.txt
 base_first_run=false
 if [[ ! -e "${image_history}" ]]; then
   base_first_run=true
+fi
+
+# Image history predates native SSH and is not proof that the runtime contract's
+# dependencies are present. Keep a separately versioned prerequisite marker so
+# old external bases are upgraded idempotently instead of silently skipped.
+native_ssh_marker=/var/lib/viber/native-ssh-prerequisites-v1
+if [[ ! -e "${native_ssh_marker}" ]]; then
+  echo 'Acquire::http::Timeout "2";' >/etc/apt/apt.conf.d/99timeout
+  echo 'Acquire::https::Timeout "2";' >>/etc/apt/apt.conf.d/99timeout
+  echo 'Acquire::Retries "2";' >>/etc/apt/apt.conf.d/99timeout
+  apt update
+  apt install --no-install-recommends --yes bash openssh-server socat systemd util-linux
+  install -d -m 0755 "$(dirname "${native_ssh_marker}")"
+  touch "${native_ssh_marker}"
 fi
 
 {
   if [[ -s "${image_history}" ]]; then
     echo
   fi
-  echo '===== vibe provision ====='
+  echo '===== viber provision ====='
   printf 'provisioned_at_utc: %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-  printf 'image: %s\n' "${VIBE_PROVISION_IMAGE:-unknown}"
-  printf 'base: %s\n' "${VIBE_PROVISION_BASE:-unknown}"
-  printf 'vibe_git_sha: %s\n' "${VIBE_GIT_SHA:-unknown}"
-  printf 'vibe_build_date: %s\n' "${VIBE_BUILD_DATE:-unknown}"
+  printf 'image: %s\n' "${VIBER_PROVISION_IMAGE:-unknown}"
+  printf 'base: %s\n' "${VIBER_PROVISION_BASE:-unknown}"
+  printf 'viber_git_sha: %s\n' "${VIBER_GIT_SHA:-unknown}"
+  printf 'viber_build_date: %s\n' "${VIBER_BUILD_DATE:-unknown}"
   echo 'scripts:'
-  if [[ -n "${VIBE_PROVISION_SCRIPTS:-}" ]]; then
+  if [[ -n "${VIBER_PROVISION_SCRIPTS:-}" ]]; then
     while IFS= read -r script; do
       printf '  - %s\n' "${script}"
-    done <<<"${VIBE_PROVISION_SCRIPTS}"
+    done <<<"${VIBER_PROVISION_SCRIPTS}"
   fi
 } >>"${image_history}"
 
@@ -90,18 +104,17 @@ apt full-upgrade --update --yes
 ##########################################################
 # End of debian fast forward
 
-
-
 apt install --no-install-recommends --yes \
-  cloud-guest-utils                       \
-  build-essential                         \
-  pkg-config                              \
-  libssl-dev                              \
-  curl                                    \
-  git                                     \
-  tmux                                    \
-  ripgrep
-
+  cloud-guest-utils \
+  build-essential \
+  pkg-config \
+  libssl-dev \
+  curl \
+  git \
+  tmux \
+  ripgrep \
+  openssh-server \
+  socat
 
 # Expand disk partition
 growpart /dev/vda 1
@@ -109,41 +122,30 @@ growpart /dev/vda 1
 # Expand filesystem
 resize2fs /dev/vda1
 
-# Set hostname to "vibe" so it's clear that you're inside the VM.
-hostnamectl set-hostname vibe
+# Set hostname to "viber" so it's clear that you're inside the VM.
+hostnamectl set-hostname viber
 
-# Enable true color support in the terminal
-echo "export COLORTERM=truecolor" >> .bashrc
+# Enable true color support in interactive shells.
+echo "export COLORTERM=truecolor" >>.bashrc
 
-# Hide commands beginning with space from the history
-echo "export HISTCONTROL=ignorespace" >> .bashrc
+# Project VMs outlive SSH connections. Do not install logout-triggered shutdown
+# or console-specific history/terminal workarounds.
+rm -f .bash_logout
 
-# Unlimited bash history
-echo "export HISTFILESIZE=" >> .bashrc
-echo "export HISTSIZE=" >> .bashrc
-
-# Shutdown the VM when you logout
-cat > .bash_logout <<EOF
-history -w # Write bash history. Otherwise bash would be killed by poweroff without having written history
-
-# Only shutdown if tmux isn't running
-if ! tmux list-sessions &> /dev/null; then
-    systemctl poweroff
-    sleep 100 # sleep here so that we don't see the login screen flash up before the shutdown.
-fi
-EOF
-
+# Templates must never share an SSH server identity. A Project VM creates and
+# pins its own host keys during runtime setup.
+rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub
 
 # Install Mise
 curl https://mise.run | sh
-echo 'eval "$(~/.local/bin/mise activate bash)"' >> .bashrc
+echo 'eval "$(~/.local/bin/mise activate bash)"' >>.bashrc
 
 export PATH="$HOME/.local/bin:$PATH"
 eval "$(mise activate bash)"
 
 mkdir -p .config/mise/
 
-cat > .config/mise/config.toml <<MISE
+cat >.config/mise/config.toml <<MISE
     [settings]
     # Always use the venv created by uv, if available in directory
     python.uv_venv_auto = true

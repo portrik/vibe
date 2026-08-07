@@ -3,6 +3,6 @@
 set -euxo pipefail
 
 tool='    "npm:@openai/codex" = "latest"'
-echo "$tool" >> .config/mise/config.toml
+echo "$tool" >>.config/mise/config.toml
 
 mise install

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/_common.sh"
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+source "${SCRIPT_DIR}/_common.sh"
 
 usage() {
   echo "usage: ./scripts/test.sh [all|rust|go|shell]" >&2
@@ -10,15 +11,14 @@ usage() {
 run_rust() {
   cargo fmt --check
   cargo clippy --all-targets -- --deny warnings
-  # TODO: write Rust tests
-  # cargo test
+  cargo test --all-targets
 }
 
 run_go() {
   go_files=()
   while IFS= read -r file; do
     go_files+=("${file}")
-  done < <(vibe_go_files)
+  done < <(viber_go_files)
   if [[ ${#go_files[@]} -eq 0 ]]; then
     return
   fi
@@ -36,15 +36,14 @@ run_go() {
 
   (cd "${GO_HELPER_DIR}" && go vet ./...)
 
-  # TODO: write Go tests
-  # (cd "${GO_HELPER_DIR}" && go test ./...)
+  (cd "${GO_HELPER_DIR}" && go test ./...)
 }
 
 run_shell() {
   shell_scripts=()
   while IFS= read -r file; do
     shell_scripts+=("${file}")
-  done < <(vibe_shell_scripts)
+  done < <(viber_shell_scripts)
   if [[ ${#shell_scripts[@]} -eq 0 ]]; then
     return
   fi

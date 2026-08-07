@@ -1,4 +1,4 @@
-// This was entirely vibe-coded. It works, but I'm sure could be better. PRs welcome.
+// This was entirely viber-coded. It works, but I'm sure could be better. PRs welcome.
 
 package main
 
@@ -34,7 +34,7 @@ const (
 
 func main() {
 	if err := run(); err != nil {
-		fmt.Fprintf(os.Stderr, "vibe-usernet: %v\n", err)
+		fmt.Fprintf(os.Stderr, "viber-usernet: %v\n", err)
 		os.Exit(1)
 	}
 }
@@ -61,7 +61,7 @@ func run() error {
 		watchParentLiveness(ctx, cancel, *parentLivenessFD)
 	}
 
-	conn, err := fileConn(*fd, "vibe-usernet")
+	conn, err := fileConn(*fd, "viber-usernet")
 	if err != nil {
 		return err
 	}

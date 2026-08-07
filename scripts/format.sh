@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/_common.sh"
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+source "${SCRIPT_DIR}/_common.sh"
 
 usage() {
   echo "usage: ./scripts/format.sh [all|rust|go|shell]" >&2
@@ -15,7 +16,7 @@ run_go() {
   go_files=()
   while IFS= read -r file; do
     go_files+=("${file}")
-  done < <(vibe_go_files)
+  done < <(viber_go_files)
   if [[ ${#go_files[@]} -eq 0 ]]; then
     return
   fi
@@ -27,7 +28,7 @@ run_shell() {
   shell_scripts=()
   while IFS= read -r file; do
     shell_scripts+=("${file}")
-  done < <(vibe_shell_scripts)
+  done < <(viber_shell_scripts)
   if [[ ${#shell_scripts[@]} -eq 0 ]]; then
     return
   fi

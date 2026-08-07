@@ -1,4 +1,4 @@
-module github.com/lynaghk/vibe/helpers/vibe-usernet
+module github.com/lynaghk/viber/helpers/viber-usernet
 
 go 1.25.0
 

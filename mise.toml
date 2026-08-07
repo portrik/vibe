@@ -1,5 +1,7 @@
 [tools]
-rust = { version = "1.96.0", components = "rustfmt,clippy" }
+rust = { version = "latest", components = "rustfmt,clippy" }
 go = "1.26.3"
 shfmt = "latest"
 shellcheck = "latest"
+node = "latest"
+rg = "latest"
