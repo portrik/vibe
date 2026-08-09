@@ -2,13 +2,14 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use crate::BUILTIN_PROVISION_SCRIPTS;
+use crate::configuration::{
+    DEBIAN_COMPRESSED_DISK_URL, DEBIAN_COMPRESSED_SHA, DEBIAN_COMPRESSED_SIZE_BYTES,
+    DEFAULT_CPU_COUNT, DEFAULT_RAM_BYTES,
+};
 use crate::file_share::DirectoryShare;
 use crate::networking::PreparedNetworkBackend;
 use crate::provisioning::provision_image;
-use crate::{
-    BUILTIN_PROVISION_SCRIPTS, DEBIAN_COMPRESSED_DISK_URL, DEBIAN_COMPRESSED_SHA,
-    DEBIAN_COMPRESSED_SIZE_BYTES, DEFAULT_CPU_COUNT, DEFAULT_RAM_BYTES,
-};
 
 pub fn assert_valid_image_name(name: &str) {
     assert!(

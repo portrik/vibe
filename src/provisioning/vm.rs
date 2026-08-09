@@ -33,8 +33,10 @@ use objc2_virtualization::{
 };
 
 use crate::{
-    LOGIN_ACTION_INPUT_CHUNK_BYTES, LOGIN_ACTION_INPUT_CHUNK_DELAY, LOGIN_EXPECT_TIMEOUT,
-    SCRIPT_ACTION_TIMEOUT, SHARED_DIRECTORIES_TAG, START_TIMEOUT,
+    configuration::{
+        LOGIN_ACTION_INPUT_CHUNK_BYTES, LOGIN_ACTION_INPUT_CHUNK_DELAY, LOGIN_EXPECT_TIMEOUT,
+        SCRIPT_ACTION_TIMEOUT, SHARED_DIRECTORIES_TAG, START_TIMEOUT,
+    },
     file_share::DirectoryShare,
     networking::{PreparedNetworkBackend, USERNET_MAC_ADDRESS},
     provisioning::LoginAction,

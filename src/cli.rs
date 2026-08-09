@@ -8,13 +8,13 @@ use std::time::Duration;
 
 use lexopt::prelude::*;
 
+use crate::configuration::{
+    BYTES_PER_MB, DEFAULT_CPU_COUNT, DEFAULT_EXPECT_TIMEOUT, DEFAULT_IMAGE_NAME, DEFAULT_RAM_BYTES,
+};
 use crate::image::assert_valid_image_name;
 use crate::networking::NetworkMode;
 use crate::provisioning::{LoginAction, provisioning_scripts_banner};
-use crate::{
-    BUILTIN_PROVISION_SCRIPTS, BYTES_PER_MB, DEFAULT_CPU_COUNT, DEFAULT_EXPECT_TIMEOUT,
-    DEFAULT_IMAGE_NAME, DEFAULT_RAM_BYTES, ProvisionScript,
-};
+use crate::{BUILTIN_PROVISION_SCRIPTS, ProvisionScript};
 
 pub struct CliArgs {
     pub command: CliCommand,

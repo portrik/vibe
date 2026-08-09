@@ -1,14 +1,14 @@
 use std::fs;
 use std::path::Path;
 
+use crate::configuration::{
+    BYTES_PER_MB, DEFAULT_DISK_GB, DEFAULT_EXPECT_TIMEOUT, PROVISION_SUCCESS_MARKER,
+};
 use crate::file_share::DirectoryShare;
 use crate::networking::PreparedNetworkBackend;
-use crate::provisioning::LoginAction;
+use crate::provisioning::{LoginAction, run_vm};
 use crate::shell::shell_single_quote;
-use crate::{
-    BUILTIN_PROVISION_SCRIPTS, BYTES_PER_MB, DEFAULT_DISK_GB, DEFAULT_EXPECT_TIMEOUT,
-    PROVISION_SUCCESS_MARKER, ProvisionScript, run_vm,
-};
+use crate::{BUILTIN_PROVISION_SCRIPTS, ProvisionScript};
 
 #[allow(clippy::too_many_arguments)]
 pub fn provision_image(

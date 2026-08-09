@@ -3,43 +3,27 @@ use std::{
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::Command,
-    time::Duration,
 };
 
 mod cli;
+mod configuration;
 mod file_share;
 mod image;
 mod networking;
 mod provisioning;
 mod shell;
+use crate::{
+    configuration::{DEBIAN_COMPRESSED_DISK_URL, DEFAULT_IMAGE_NAME},
+    provisioning::run_vm,
+};
 use cli::{CliCommand, parse_cli};
+use configuration::{INSTANCE_DIR_NAME, INSTANCE_DISK_IMAGE_NAME};
 use file_share::DirectoryShare;
 use image::{ensure_base_image, ensure_default_image, image_path};
 use provisioning::{
     LoginAction, env_login_actions, motd_login_action, provision_image, provisioning_scripts_banner,
 };
 
-use crate::provisioning::run_vm;
-pub const DEBIAN_COMPRESSED_DISK_URL: &str = "https://cloud.debian.org/images/cloud/trixie/20260112-2355/debian-13-nocloud-arm64-20260112-2355.tar.xz";
-pub const DEBIAN_COMPRESSED_SHA: &str = "6ab9be9e6834adc975268367f2f0235251671184345c34ee13031749fdfbf66fe4c3aafd949a2d98550426090e9ac645e79009c51eb0eefc984c15786570bb38";
-pub const DEBIAN_COMPRESSED_SIZE_BYTES: u64 = 280901576;
-pub const SHARED_DIRECTORIES_TAG: &str = "shared";
-
-pub const BYTES_PER_MB: u64 = 1024 * 1024;
-pub const DEFAULT_CPU_COUNT: usize = 2;
-const DEFAULT_RAM_MB: u64 = 2048;
-pub const DEFAULT_RAM_BYTES: u64 = DEFAULT_RAM_MB * BYTES_PER_MB;
-const DEFAULT_DISK_GB: u64 = 100;
-pub const START_TIMEOUT: Duration = Duration::from_secs(60);
-pub const DEFAULT_EXPECT_TIMEOUT: Duration = Duration::from_secs(30);
-const LOGIN_EXPECT_TIMEOUT: Duration = Duration::from_secs(120);
-const SCRIPT_ACTION_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
-const LOGIN_ACTION_INPUT_CHUNK_BYTES: usize = 256;
-const LOGIN_ACTION_INPUT_CHUNK_DELAY: Duration = Duration::from_millis(10);
-const PROVISION_SUCCESS_MARKER: &str = "VIBE_PROVISION_SUCCESS";
-pub const DEFAULT_IMAGE_NAME: &str = "default";
-const INSTANCE_DIR_NAME: &str = ".vibe";
-const INSTANCE_DISK_IMAGE_NAME: &str = "instance.raw";
 include!(concat!(env!("OUT_DIR"), "/provisioning.rs"));
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
