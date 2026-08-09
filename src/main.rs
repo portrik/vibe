@@ -32,8 +32,12 @@ use objc2_virtualization::*;
 
 mod file_share;
 mod networking;
+mod provisioning;
+mod shell;
 use file_share::DirectoryShare;
 use networking::*;
+use provisioning::{LoginAction, env_login_actions, motd_login_action};
+use shell::shell_single_quote;
 const DEBIAN_COMPRESSED_DISK_URL: &str = "https://cloud.debian.org/images/cloud/trixie/20260112-2355/debian-13-nocloud-arm64-20260112-2355.tar.xz";
 const DEBIAN_COMPRESSED_SHA: &str = "6ab9be9e6834adc975268367f2f0235251671184345c34ee13031749fdfbf66fe4c3aafd949a2d98550426090e9ac645e79009c51eb0eefc984c15786570bb38";
 const DEBIAN_COMPRESSED_SIZE_BYTES: u64 = 280901576;
@@ -55,14 +59,6 @@ const DEFAULT_IMAGE_NAME: &str = "default";
 const INSTANCE_DIR_NAME: &str = ".vibe";
 const INSTANCE_DISK_IMAGE_NAME: &str = "instance.raw";
 include!(concat!(env!("OUT_DIR"), "/provisioning.rs"));
-
-#[derive(Clone)]
-enum LoginAction {
-    Expect { text: String, timeout: Duration },
-    Send(String),
-    Script { name: String, content: String },
-}
-use LoginAction::*;
 
 fn provisioning_scripts_banner() -> String {
     let mut scripts: Vec<String> = BUILTIN_PROVISION_SCRIPTS
@@ -240,14 +236,16 @@ Provisioning creates a new named image by running (built-in) scripts. Options:
             let mut directory_shares = Vec::new();
 
             if !args.no_default_mounts {
-                login_actions.push(Send(format!(" cd {project_name}")));
+                login_actions.push(LoginAction::Send(format!(" cd {project_name}")));
 
                 // Discourage read/write of project dir subfolders within the VM.
                 // Note that this isn't secure, since the VM runs as root and could unmount this.
                 // I couldn't find an alternative way to do this --- the MacOS sandbox doesn't apply to the Apple Virtualization system =(
                 for subfolder in [".git", INSTANCE_DIR_NAME] {
                     if project_root.join(subfolder).exists() {
-                        login_actions.push(Send(format!(r" mount -t tmpfs tmpfs {subfolder}")));
+                        login_actions.push(LoginAction::Send(format!(
+                            r" mount -t tmpfs tmpfs {subfolder}"
+                        )));
                     }
                 }
 
@@ -263,7 +261,7 @@ Provisioning creates a new named image by running (built-in) scripts. Options:
                 directory_shares.push(mise_directory_share);
                 // Activate mise if applicable.
                 // This is in addition to the .bashrc, since mise activation must occur after the shared tool cache is mounted.
-                login_actions.push(Send(
+                login_actions.push(LoginAction::Send(
                     " if [ -x \"$HOME/.local/bin/mise\" ]; then eval \"$(\"$HOME/.local/bin/mise\" activate bash)\"; fi"
                         .to_string(),
                 ));
@@ -287,7 +285,7 @@ Provisioning creates a new named image by running (built-in) scripts. Options:
                     directory_shares.push(share);
                 }
                 // Bind-mount linux ripgrep over shared macos binary to ensure compatibility
-                login_actions.push(Send(
+                login_actions.push(LoginAction::Send(
                     " if [ -f /root/.gemini/tmp/bin/rg ] && [ -f /usr/bin/rg ]; then mount --bind /usr/bin/rg /root/.gemini/tmp/bin/rg; fi"
                         .to_string()
                 ));
@@ -300,7 +298,9 @@ Provisioning creates a new named image by running (built-in) scripts. Options:
             login_actions.extend(env_login_actions(&args.env));
 
             // Enable bash history
-            login_actions.push(Send(" export HISTFILE=/root/.bash_history".to_string()));
+            login_actions.push(LoginAction::Send(
+                " export HISTFILE=/root/.bash_history".to_string(),
+            ));
 
             if let Some(motd_action) = motd_login_action(&directory_shares) {
                 login_actions.push(motd_action);
@@ -503,13 +503,13 @@ fn parse_cli() -> Result<CliArgs, Box<dyn std::error::Error>> {
                 let path = os_to_string(parser.value()?, "--script")?;
                 let content = fs::read_to_string(&path)
                     .map_err(|err| format!("Failed to read script {path}: {err}"))?;
-                login_actions.push(Script {
+                login_actions.push(LoginAction::Script {
                     name: path,
                     content,
                 });
             }
             Long("send") => {
-                login_actions.push(Send(os_to_string(parser.value()?, "--send")?));
+                login_actions.push(LoginAction::Send(os_to_string(parser.value()?, "--send")?));
             }
             Long("expect") => {
                 let text = os_to_string(parser.value()?, "--expect")?;
@@ -517,7 +517,7 @@ fn parse_cli() -> Result<CliArgs, Box<dyn std::error::Error>> {
                     Some(value) => Duration::from_secs(os_to_string(value, "--expect")?.parse()?),
                     None => DEFAULT_EXPECT_TIMEOUT,
                 };
-                login_actions.push(Expect { text, timeout });
+                login_actions.push(LoginAction::Expect { text, timeout });
             }
             Value(value) => {
                 let value = os_to_string(value, "argument")?;
@@ -549,17 +549,6 @@ fn parse_cli() -> Result<CliArgs, Box<dyn std::error::Error>> {
         cpu_count,
         ram_bytes,
     })
-}
-
-fn env_login_actions(env: &HashMap<String, String>) -> Vec<LoginAction> {
-    env.iter()
-        //leading space to keep env out of bash history; escape single quotes in value
-        .map(|(name, value)| Send(format!(" export {name}='{}'", shell_single_quote(value))))
-        .collect()
-}
-
-fn shell_single_quote(value: &str) -> String {
-    value.replace('\'', r"'\''")
 }
 
 fn script_command_and_status_marker(id: &str, script: &str) -> (String, String) {
@@ -604,70 +593,6 @@ fn assert_valid_image_name(name: &str) {
 fn image_path(cache_dir: &Path, name: &str) -> PathBuf {
     assert_valid_image_name(name);
     cache_dir.join(format!("{name}.raw"))
-}
-
-fn motd_login_action(directory_shares: &[DirectoryShare]) -> Option<LoginAction> {
-    if directory_shares.is_empty() {
-        return Some(Send(" clear".into()));
-    }
-
-    let host_header = "Host";
-    let guest_header = "Guest";
-    let mode_header = "Mode";
-    let mut host_width = host_header.len();
-    let mut guest_width = guest_header.len();
-    let mut mode_width = mode_header.len();
-    let mut rows = Vec::with_capacity(directory_shares.len());
-
-    for share in directory_shares {
-        let host = share.host.to_string_lossy().into_owned();
-        let guest = share.guest.to_string_lossy().into_owned();
-        let mode = if share.read_only {
-            "read-only"
-        } else {
-            "read-write"
-        }
-        .to_string();
-        host_width = host_width.max(host.len());
-        guest_width = guest_width.max(guest.len());
-        mode_width = mode_width.max(mode.len());
-        rows.push((host, guest, mode));
-    }
-
-    let mut output = String::new();
-    output.push_str(
-        "
-░▒▓█▓▒░░▒▓█▓▒░▒▓█▓▒░▒▓███████▓▒░░▒▓████████▓▒░
-░▒▓█▓▒░░▒▓█▓▒░▒▓█▓▒░▒▓█▓▒░░▒▓█▓▒░▒▓█▓▒░
- ░▒▓█▓▒▒▓█▓▒░░▒▓█▓▒░▒▓█▓▒░░▒▓█▓▒░▒▓█▓▒░
- ░▒▓█▓▒▒▓█▓▒░░▒▓█▓▒░▒▓███████▓▒░░▒▓██████▓▒░
-  ░▒▓█▓▓█▓▒░ ░▒▓█▓▒░▒▓█▓▒░░▒▓█▓▒░▒▓█▓▒░
-  ░▒▓█▓▓█▓▒░ ░▒▓█▓▒░▒▓█▓▒░░▒▓█▓▒░▒▓█▓▒░
-   ░▒▓██▓▒░  ░▒▓█▓▒░▒▓███████▓▒░░▒▓████████▓▒░
-
-",
-    );
-    output.push_str(&format!(
-        "{host_header:<host_width$}  {guest_header:<guest_width$}  {mode_header}\n"
-    ));
-    output.push_str(&format!(
-        "{:-<host_width$}  {:-<guest_width$}  {:-<mode_width$}\n",
-        "",
-        "",
-        "",
-        host_width = host_width,
-        guest_width = guest_width,
-        mode_width = mode_width
-    ));
-
-    for (host, guest, mode) in rows {
-        output.push_str(&format!(
-            "{host:<host_width$}  {guest:<guest_width$}  {mode}\n"
-        ));
-    }
-
-    let command = format!(" clear && cat <<'VIBE_MOTD'\n{output}\nVIBE_MOTD");
-    Some(Send(command))
 }
 
 pub enum VmInput {
@@ -915,7 +840,7 @@ fn provision_image(
             .collect::<Vec<_>>()
             .join("\n");
 
-        login_actions.push(Send(format!(
+        login_actions.push(LoginAction::Send(format!(
             " export VIBE_PROVISION_IMAGE='{}'\n\
 export VIBE_PROVISION_BASE='{}'\n\
 export VIBE_GIT_SHA='{}'\n\
@@ -929,18 +854,22 @@ export VIBE_PROVISION_SCRIPTS='{}'",
         )));
 
         for script in scripts {
-            login_actions.push(Script {
+            login_actions.push(LoginAction::Script {
                 name: script.name.to_string(),
                 content: script.content.to_string(),
             });
         }
 
-        login_actions.push(Send(format!(" echo {PROVISION_SUCCESS_MARKER}")));
-        login_actions.push(Expect {
+        login_actions.push(LoginAction::Send(format!(
+            " echo {PROVISION_SUCCESS_MARKER}"
+        )));
+        login_actions.push(LoginAction::Expect {
             text: PROVISION_SUCCESS_MARKER.to_string(),
             timeout: DEFAULT_EXPECT_TIMEOUT,
         });
-        login_actions.push(Send(" systemctl poweroff; sleep 100".to_string()));
+        login_actions.push(LoginAction::Send(
+            " systemctl poweroff; sleep 100".to_string(),
+        ));
 
         run_vm(
             &tmp_raw,
@@ -1398,7 +1327,7 @@ fn spawn_login_actions_thread(
     thread::spawn(move || {
         for (index, a) in login_actions.into_iter().enumerate() {
             match a {
-                Expect { text, timeout } => {
+                LoginAction::Expect { text, timeout } => {
                     if !output_monitor.wait_for_text(&text, timeout) {
                         let _ = vm_output_tx.send(VmOutput::LoginActionTimeout {
                             action: format!("expect '{text}'"),
@@ -1407,10 +1336,10 @@ fn spawn_login_actions_thread(
                         return;
                     }
                 }
-                Send(text) => {
+                LoginAction::Send(text) => {
                     send_text(&input_tx, text);
                 }
-                Script { name, content } => {
+                LoginAction::Script { name, content } => {
                     let id = format!("script_{index}");
                     let (command, status_marker) = script_command_and_status_marker(&id, &content);
                     send_text(&input_tx, command);
@@ -1520,23 +1449,23 @@ fn run_vm(
     );
 
     let mut all_login_actions = vec![
-        Expect {
+        LoginAction::Expect {
             text: "login: ".to_string(),
             timeout: LOGIN_EXPECT_TIMEOUT,
         },
-        Send("root".to_string()),
-        Expect {
+        LoginAction::Send("root".to_string()),
+        LoginAction::Expect {
             text: "~#".to_string(),
             timeout: LOGIN_EXPECT_TIMEOUT,
         },
         // Temporarily disable bash history and set commands starting with space to be ignored
-        Send(" export HISTCONTROL=ignorespace".to_string()),
-        Send(" unset HISTFILE".to_string()),
+        LoginAction::Send(" export HISTCONTROL=ignorespace".to_string()),
+        LoginAction::Send(" unset HISTFILE".to_string()),
         // Our terminal is connected via /dev/hvc0 which Debian apparently keeps barebones.
         // We want sane terminal defaults like icrnl (translating carriage returns into newlines)
-        Send(" stty -F /dev/hvc0 sane".to_string()),
+        LoginAction::Send(" stty -F /dev/hvc0 sane".to_string()),
         // In background, continuously read host terminal resizes sent over hvc1 and update hvc0.
-        Send({
+        LoginAction::Send({
             // sorry for this nonsense, the string is so long it angers rustfmt =(
             const S: &str = " sh -c '(while IFS=\" \" read -r rows cols; do stty -F /dev/hvc0 rows \"$rows\" cols \"$cols\"; done) < /dev/hvc1 >/dev/null 2>&1 &'";
             S.to_string()
@@ -1544,16 +1473,18 @@ fn run_vm(
     ];
 
     if !directory_shares.is_empty() {
-        all_login_actions.push(Send(" mkdir -p /mnt/shared".into()));
-        all_login_actions.push(Send(format!(
+        all_login_actions.push(LoginAction::Send(" mkdir -p /mnt/shared".into()));
+        all_login_actions.push(LoginAction::Send(format!(
             " mount -t virtiofs {SHARED_DIRECTORIES_TAG} /mnt/shared"
         )));
 
         for share in directory_shares {
             let staging = format!("/mnt/shared/{}", share.tag());
             let guest = share.guest.to_string_lossy();
-            all_login_actions.push(Send(format!(" mkdir -p {guest}")));
-            all_login_actions.push(Send(format!(" mount --bind {staging} {guest}")));
+            all_login_actions.push(LoginAction::Send(format!(" mkdir -p {guest}")));
+            all_login_actions.push(LoginAction::Send(format!(
+                " mount --bind {staging} {guest}"
+            )));
         }
     }
 
