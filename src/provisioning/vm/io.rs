@@ -1,9 +1,6 @@
 use std::{
     io::Write,
-    os::{
-        fd::{AsRawFd, OwnedFd, RawFd},
-        unix::net::UnixStream,
-    },
+    os::fd::{AsRawFd, OwnedFd, RawFd},
     sync::{
         Arc, Condvar, Mutex,
         mpsc::{self, Receiver, Sender},
@@ -11,6 +8,8 @@ use std::{
     thread,
     time::Duration,
 };
+
+use crate::shell::create_pipe;
 
 pub enum VmInput {
     Bytes(Vec<u8>),
@@ -300,11 +299,6 @@ pub fn spawn_vm_io(
         resize_thread,
         stdout_thread,
     }
-}
-
-pub fn create_pipe() -> (OwnedFd, OwnedFd) {
-    let (read_stream, write_stream) = UnixStream::pair().expect("Failed to create socket pair");
-    (read_stream.into(), write_stream.into())
 }
 
 fn enable_raw_mode(fd: i32) -> std::io::Result<RawModeGuard> {

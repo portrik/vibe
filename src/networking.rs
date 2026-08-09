@@ -12,7 +12,7 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
-use crate::provisioning::create_pipe;
+use crate::shell::create_pipe;
 
 const USERNET_HELPER: &[u8] = include_bytes!(env!("BUNDLED_USERNET_HELPER_PATH"));
 

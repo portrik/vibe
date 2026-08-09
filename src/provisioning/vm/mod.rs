@@ -25,13 +25,13 @@ use crate::{
         LoginAction,
         vm::io::{OutputMonitor, VmInput, VmOutput, spawn_vm_io},
     },
+    shell::create_pipe,
 };
 
 mod configuration;
 mod io;
 
 use configuration::create_vm_configuration;
-pub use io::create_pipe;
 
 pub fn run_vm(
     disk_path: &Path,
