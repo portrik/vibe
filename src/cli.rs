@@ -16,6 +16,7 @@ use crate::networking::NetworkMode;
 use crate::provisioning::{LoginAction, provisioning_scripts_banner};
 use crate::{BUILTIN_PROVISION_SCRIPTS, ProvisionScript};
 
+#[derive(Clone)]
 pub struct CliArgs {
     pub command: CliCommand,
     pub version: bool,
@@ -29,6 +30,7 @@ pub struct CliArgs {
     pub ram_bytes: u64,
 }
 
+#[derive(Clone)]
 pub enum CliCommand {
     Run {
         disk: Option<PathBuf>,

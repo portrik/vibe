@@ -12,8 +12,11 @@ mod image;
 mod networking;
 mod provisioning;
 mod shell;
+
 use crate::{
+    cli::CliArgs,
     configuration::{DEBIAN_COMPRESSED_DISK_URL, DEFAULT_IMAGE_NAME},
+    networking::PreparedNetworkBackend,
     provisioning::run_vm,
 };
 use cli::{CliCommand, parse_cli};
@@ -30,54 +33,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = parse_cli()?;
 
     if args.version {
-        println!("Vibe");
-        println!("https://github.com/lynaghk/vibe/");
-        println!("Git SHA: {}", env!("GIT_SHA"));
-        println!("Built: {}", env!("BUILD_DATE"));
+        print_version();
 
         std::process::exit(0);
     }
 
     if args.help {
-        println!("Vibe is a quick way to spin up a Linux virtual machine on Mac to sandbox LLM agents.
+        print_help();
 
-vibe [OPTIONS] [LOGIN-ACTIONS ...] [path/to/disk.raw]
-vibe provision [PROVISIONING_OPTIONS] [@built-in | path/to/script.sh ...]
-
-Options:
-
-  --help                                                    Print this help message.
-  --version                                                 Print the version (commit SHA and build date).
-  --image NAME                                              Use this template image (ignored if `{INSTANCE_DIR_NAME}/{INSTANCE_DISK_IMAGE_NAME}` already exists)
-  --no-default-mounts                                       Disable all default mounts, including .git and .vibe project subfolder masking.
-  --env NAME                                                Export host environment variable NAME inside VM.
-                                                            Errors if NAME is unset or empty.
-  --mount HOST_PATH:GUEST_PATH[:read-only | :read-write]    Mount HOST_PATH inside VM at GUEST_PATH (default mode `:read-write`)
-                                                            Errors if HOST_PATH does not exist.
-  --network <nat|vznat>                                     Guest networking mode (default `nat`).
-                                                            `nat` uses Vibe's bundled user-mode network stack.
-                                                            `vznat` uses Apple's VZNATNetworkDeviceAttachment.
-  --cpus COUNT                                              Number of virtual CPUs (default 2).
-  --ram MEGABYTES                                           RAM size in megabytes (default 2048).
-
-Login actions (executed in order after root login, repeatable):
-
-  --script PATH_TO_SCRIPT                                   Run script in VM; stop if it exits non-zero.
-  --send SOME_COMMAND                                       Type SOME_COMMAND followed by newline into the VM.
-  --expect STRING [timeout-seconds]                         Wait for STRING to appear in console output before executing next login action.
-                                                            If STRING does not appear within timeout (default 30 seconds), shutdown VM with error.
-
-Provisioning creates a new named image by running (built-in) scripts. Options:
-
-  --base NAME_OR_PATH                                       Use this existing image or path/to/image.raw as base for new image (default Debian Stable).
-  --image NAME                                              Name for new image (default `default`).
-  --replace                                                 Replace existing image with NAME, if one exists.
-  --cpus COUNT                                              Number of virtual CPUs for the provisioning VM (default 2).
-  --ram MEGABYTES                                           RAM size in megabytes for the provisioning VM (default 2048).
-
-{}",
-                 provisioning_scripts_banner()
-        );
         std::process::exit(0);
     }
 
@@ -100,7 +63,8 @@ Provisioning creates a new named image by running (built-in) scripts. Options:
 
     let usernet_helper_path = cache_dir.join("vibe-usernet");
     let prepare_network_backend = |log_dir: Option<&Path>| {
-        args.network_mode
+        args.clone()
+            .network_mode
             .prepare(&usernet_helper_path, log_dir)
             .unwrap()
     };
@@ -108,7 +72,7 @@ Provisioning creates a new named image by running (built-in) scripts. Options:
     let mise_directory_share =
         DirectoryShare::new(guest_mise_cache, "/root/.local/share/mise".into(), false)?;
 
-    match args.command {
+    match args.command.clone() {
         CliCommand::Provision {
             base,
             image,
@@ -116,160 +80,30 @@ Provisioning creates a new named image by running (built-in) scripts. Options:
             scripts,
             cpu_count,
             ram_bytes,
-        } => {
-            let base_raw = match base {
-                Some(base) if base.contains('/') => PathBuf::from(base),
-                Some(base) => image_path(&cache_dir, &base),
-                None => {
-                    ensure_base_image(&base_raw, &base_compressed)?;
-                    base_raw
-                }
-            };
-            if !base_raw.exists() {
-                return Err(format!("Base image does not exist: {}", base_raw.display()).into());
-            }
-            provision_image(
-                &base_raw,
-                &image_path(&cache_dir, &image),
-                replace,
-                &scripts,
-                std::slice::from_ref(&mise_directory_share),
-                prepare_network_backend,
-                cpu_count,
-                ram_bytes,
-            )
-        }
-        CliCommand::Run { disk, image } => {
-            let project_root = env::current_dir()?;
-            let project_name = project_root
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .into_owned();
-
-            let instance_dir = project_root.join(INSTANCE_DIR_NAME);
-            let instance_raw = instance_dir.join(INSTANCE_DISK_IMAGE_NAME);
-            // Only persist the networking log for the managed instance disk in `.vibe/`.
-            // For external `--disk` there's no natural per-instance directory to write to, so skip logging.
-            let log_to_instance = disk.is_none();
-            let disk_path = if let Some(path) = disk {
-                if !path.exists() {
-                    return Err(format!("Disk image does not exist: {}", path.display()).into());
-                }
-                path.clone()
-            } else {
-                if image != DEFAULT_IMAGE_NAME && instance_raw.exists() {
-                    eprintln!("Ignoring --image {image}, using {}", instance_raw.display());
-                }
-                let template_raw = image_path(&cache_dir, &image);
-                if image == DEFAULT_IMAGE_NAME {
-                    ensure_default_image(
-                        &base_raw,
-                        &base_compressed,
-                        &template_raw,
-                        std::slice::from_ref(&mise_directory_share),
-                        prepare_network_backend,
-                    )?;
-                } else if !template_raw.exists() {
-                    return Err(format!(
-                        "Template image does not exist: {}",
-                        template_raw.display()
-                    )
-                    .into());
-                }
-                ensure_instance_disk(&instance_raw, &template_raw)?;
-
-                instance_raw
-            };
-
-            let mut login_actions = Vec::new();
-            let mut directory_shares = Vec::new();
-
-            if !args.no_default_mounts {
-                login_actions.push(LoginAction::Send(format!(" cd {project_name}")));
-
-                // Discourage read/write of project dir subfolders within the VM.
-                // Note that this isn't secure, since the VM runs as root and could unmount this.
-                // I couldn't find an alternative way to do this --- the MacOS sandbox doesn't apply to the Apple Virtualization system =(
-                for subfolder in [".git", INSTANCE_DIR_NAME] {
-                    if project_root.join(subfolder).exists() {
-                        login_actions.push(LoginAction::Send(format!(
-                            r" mount -t tmpfs tmpfs {subfolder}"
-                        )));
-                    }
-                }
-
-                directory_shares.push(
-                    DirectoryShare::new(
-                        project_root,
-                        PathBuf::from("/root/").join(project_name),
-                        false,
-                    )
-                    .expect("Project directory must exist"),
-                );
-
-                directory_shares.push(mise_directory_share);
-                // Activate mise if applicable.
-                // This is in addition to the .bashrc, since mise activation must occur after the shared tool cache is mounted.
-                login_actions.push(LoginAction::Send(
-                    " if [ -x \"$HOME/.local/bin/mise\" ]; then eval \"$(\"$HOME/.local/bin/mise\" activate bash)\"; fi"
-                        .to_string(),
-                ));
-
-                // Add default shares, if they exist
-                for share in [
-                    DirectoryShare::new(home.join(".m2"), "/root/.m2".into(), false),
-                    DirectoryShare::new(
-                        home.join(".cargo/registry"),
-                        "/root/.cargo/registry".into(),
-                        false,
-                    ),
-                    DirectoryShare::new(home.join(".codex"), "/root/.codex".into(), false),
-                    DirectoryShare::new(home.join(".claude"), "/root/.claude".into(), false),
-                    DirectoryShare::new(home.join(".gemini"), "/root/.gemini".into(), false),
-                    DirectoryShare::new(home.join(".pi"), "/root/.pi".into(), false),
-                ]
-                .into_iter()
-                .flatten()
-                {
-                    directory_shares.push(share);
-                }
-                // Bind-mount linux ripgrep over shared macos binary to ensure compatibility
-                login_actions.push(LoginAction::Send(
-                    " if [ -f /root/.gemini/tmp/bin/rg ] && [ -f /usr/bin/rg ]; then mount --bind /usr/bin/rg /root/.gemini/tmp/bin/rg; fi"
-                        .to_string()
-                ));
-            }
-
-            for spec in &args.mounts {
-                directory_shares.push(DirectoryShare::from_mount_spec(spec)?);
-            }
-
-            login_actions.extend(env_login_actions(&args.env));
-
-            // Enable bash history
-            login_actions.push(LoginAction::Send(
-                " export HISTFILE=/root/.bash_history".to_string(),
-            ));
-
-            if let Some(motd_action) = motd_login_action(&directory_shares) {
-                login_actions.push(motd_action);
-            }
-
-            // Any user-provided login actions must come after our system ones
-            login_actions.extend(args.login_actions);
-
-            run_vm(
-                &disk_path,
-                log_to_instance.then_some(instance_dir.as_path()),
-                &login_actions,
-                &directory_shares[..],
-                prepare_network_backend,
-                args.cpu_count,
-                args.ram_bytes,
-            )
-            .map(|_| ())
-        }
+        } => handle_provision_command(
+            base,
+            image,
+            replace,
+            scripts,
+            cpu_count,
+            ram_bytes,
+            cache_dir,
+            base_raw,
+            base_compressed,
+            mise_directory_share,
+            prepare_network_backend,
+        ),
+        CliCommand::Run { disk, image } => handle_run_command(
+            disk,
+            image,
+            cache_dir,
+            base_raw,
+            base_compressed,
+            mise_directory_share,
+            prepare_network_backend,
+            home,
+            &args,
+        ),
     }
 }
 
@@ -342,4 +176,233 @@ pub fn ensure_signed() {
             std::process::exit(1);
         }
     }
+}
+
+fn print_version() {
+    println!("Vibe");
+    println!("https://github.com/lynaghk/vibe/");
+    println!("Git SHA: {}", env!("GIT_SHA"));
+    println!("Built: {}", env!("BUILD_DATE"));
+}
+
+fn print_help() {
+    println!("Vibe is a quick way to spin up a Linux virtual machine on Mac to sandbox LLM agents.
+
+vibe [OPTIONS] [LOGIN-ACTIONS ...] [path/to/disk.raw]
+vibe provision [PROVISIONING_OPTIONS] [@built-in | path/to/script.sh ...]
+
+Options:
+
+--help                                                    Print this help message.
+--version                                                 Print the version (commit SHA and build date).
+--image NAME                                              Use this template image (ignored if `{INSTANCE_DIR_NAME}/{INSTANCE_DISK_IMAGE_NAME}` already exists)
+--no-default-mounts                                       Disable all default mounts, including .git and .vibe project subfolder masking.
+--env NAME                                                Export host environment variable NAME inside VM.
+                                                        Errors if NAME is unset or empty.
+--mount HOST_PATH:GUEST_PATH[:read-only | :read-write]    Mount HOST_PATH inside VM at GUEST_PATH (default mode `:read-write`)
+                                                        Errors if HOST_PATH does not exist.
+--network <nat|vznat>                                     Guest networking mode (default `nat`).
+                                                        `nat` uses Vibe's bundled user-mode network stack.
+                                                        `vznat` uses Apple's VZNATNetworkDeviceAttachment.
+--cpus COUNT                                              Number of virtual CPUs (default 2).
+--ram MEGABYTES                                           RAM size in megabytes (default 2048).
+
+Login actions (executed in order after root login, repeatable):
+
+--script PATH_TO_SCRIPT                                   Run script in VM; stop if it exits non-zero.
+--send SOME_COMMAND                                       Type SOME_COMMAND followed by newline into the VM.
+--expect STRING [timeout-seconds]                         Wait for STRING to appear in console output before executing next login action.
+                                                        If STRING does not appear within timeout (default 30 seconds), shutdown VM with error.
+
+Provisioning creates a new named image by running (built-in) scripts. Options:
+
+--base NAME_OR_PATH                                       Use this existing image or path/to/image.raw as base for new image (default Debian Stable).
+--image NAME                                              Name for new image (default `default`).
+--replace                                                 Replace existing image with NAME, if one exists.
+--cpus COUNT                                              Number of virtual CPUs for the provisioning VM (default 2).
+--ram MEGABYTES                                           RAM size in megabytes for the provisioning VM (default 2048).
+
+{}",
+             provisioning_scripts_banner()
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_provision_command(
+    base: Option<String>,
+    image: String,
+    replace: bool,
+    scripts: Vec<ProvisionScript>,
+    cpu_count: usize,
+    ram_bytes: u64,
+    cache_dir: PathBuf,
+    base_raw: PathBuf,
+    base_compressed: PathBuf,
+    mise_directory_share: DirectoryShare,
+    prepare_network_backend: impl Fn(Option<&Path>) -> PreparedNetworkBackend,
+) -> Result<(), Box<dyn std::error::Error + 'static>> {
+    let base_raw = match base {
+        Some(base) if base.contains('/') => PathBuf::from(base),
+        Some(base) => image_path(&cache_dir, &base),
+        None => {
+            ensure_base_image(&base_raw, &base_compressed)?;
+            base_raw
+        }
+    };
+
+    if !base_raw.exists() {
+        return Err(format!("Base image does not exist: {}", base_raw.display()).into());
+    }
+
+    provision_image(
+        &base_raw,
+        &image_path(&cache_dir, &image),
+        replace,
+        &scripts,
+        std::slice::from_ref(&mise_directory_share),
+        prepare_network_backend,
+        cpu_count,
+        ram_bytes,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_run_command(
+    disk: Option<PathBuf>,
+    image: String,
+    cache_dir: PathBuf,
+    base_raw: PathBuf,
+    base_compressed: PathBuf,
+    mise_directory_share: DirectoryShare,
+    prepare_network_backend: impl Fn(Option<&Path>) -> PreparedNetworkBackend,
+    home: PathBuf,
+    args: &CliArgs,
+) -> Result<(), Box<dyn std::error::Error + 'static>> {
+    let project_root = env::current_dir()?;
+    let project_name = project_root
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+
+    let instance_dir = project_root.join(INSTANCE_DIR_NAME);
+    let instance_raw = instance_dir.join(INSTANCE_DISK_IMAGE_NAME);
+    // Only persist the networking log for the managed instance disk in `.vibe/`.
+    // For external `--disk` there's no natural per-instance directory to write to, so skip logging.
+    let log_to_instance = disk.is_none();
+    let disk_path = if let Some(path) = disk {
+        if !path.exists() {
+            return Err(format!("Disk image does not exist: {}", path.display()).into());
+        }
+        path.clone()
+    } else {
+        if image != DEFAULT_IMAGE_NAME && instance_raw.exists() {
+            eprintln!("Ignoring --image {image}, using {}", instance_raw.display());
+        }
+        let template_raw = image_path(&cache_dir, &image);
+        if image == DEFAULT_IMAGE_NAME {
+            ensure_default_image(
+                &base_raw,
+                &base_compressed,
+                &template_raw,
+                std::slice::from_ref(&mise_directory_share),
+                &prepare_network_backend,
+            )?;
+        } else if !template_raw.exists() {
+            return Err(
+                format!("Template image does not exist: {}", template_raw.display()).into(),
+            );
+        }
+        ensure_instance_disk(&instance_raw, &template_raw)?;
+
+        instance_raw
+    };
+
+    let mut login_actions = Vec::new();
+    let mut directory_shares = Vec::new();
+
+    if !args.no_default_mounts {
+        login_actions.push(LoginAction::Send(format!(" cd {project_name}")));
+
+        // Discourage read/write of project dir subfolders within the VM.
+        // Note that this isn't secure, since the VM runs as root and could unmount this.
+        // I couldn't find an alternative way to do this --- the MacOS sandbox doesn't apply to the Apple Virtualization system =(
+        for subfolder in [".git", INSTANCE_DIR_NAME] {
+            if project_root.join(subfolder).exists() {
+                login_actions.push(LoginAction::Send(format!(
+                    r" mount -t tmpfs tmpfs {subfolder}"
+                )));
+            }
+        }
+
+        directory_shares.push(
+            DirectoryShare::new(
+                project_root,
+                PathBuf::from("/root/").join(project_name),
+                false,
+            )
+            .expect("Project directory must exist"),
+        );
+
+        directory_shares.push(mise_directory_share);
+        // Activate mise if applicable.
+        // This is in addition to the .bashrc, since mise activation must occur after the shared tool cache is mounted.
+        login_actions.push(LoginAction::Send(
+            " if [ -x \"$HOME/.local/bin/mise\" ]; then eval \"$(\"$HOME/.local/bin/mise\" activate bash)\"; fi"
+                .to_string(),
+        ));
+
+        // Add default shares, if they exist
+        for share in [
+            DirectoryShare::new(home.join(".m2"), "/root/.m2".into(), false),
+            DirectoryShare::new(
+                home.join(".cargo/registry"),
+                "/root/.cargo/registry".into(),
+                false,
+            ),
+            DirectoryShare::new(home.join(".codex"), "/root/.codex".into(), false),
+            DirectoryShare::new(home.join(".claude"), "/root/.claude".into(), false),
+            DirectoryShare::new(home.join(".gemini"), "/root/.gemini".into(), false),
+            DirectoryShare::new(home.join(".pi"), "/root/.pi".into(), false),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            directory_shares.push(share);
+        }
+        // Bind-mount linux ripgrep over shared macos binary to ensure compatibility
+        login_actions.push(LoginAction::Send(
+            " if [ -f /root/.gemini/tmp/bin/rg ] && [ -f /usr/bin/rg ]; then mount --bind /usr/bin/rg /root/.gemini/tmp/bin/rg; fi"
+                .to_string()
+        ));
+    }
+
+    for spec in &args.mounts {
+        directory_shares.push(DirectoryShare::from_mount_spec(spec)?);
+    }
+
+    login_actions.extend(env_login_actions(&args.env));
+
+    // Enable bash history
+    login_actions.push(LoginAction::Send(
+        " export HISTFILE=/root/.bash_history".to_string(),
+    ));
+
+    if let Some(motd_action) = motd_login_action(&directory_shares) {
+        login_actions.push(motd_action);
+    }
+
+    // Any user-provided login actions must come after our system ones
+    login_actions.extend(args.login_actions.iter().cloned());
+
+    run_vm(
+        &disk_path,
+        log_to_instance.then_some(instance_dir.as_path()),
+        &login_actions,
+        &directory_shares,
+        prepare_network_backend,
+        args.cpu_count,
+        args.ram_bytes,
+    )
+    .map(|_| ())
 }
