@@ -1,9 +1,5 @@
 use std::{
-    borrow::Cow,
-    collections::HashMap,
-    env,
-    ffi::OsString,
-    fs,
+    env, fs,
     io::{self, Write},
     os::{
         fd::RawFd,
@@ -25,56 +21,45 @@ use std::{
 
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
-use lexopt::prelude::*;
 use objc2::{AnyThread, rc::Retained, runtime::ProtocolObject};
 use objc2_foundation::*;
 use objc2_virtualization::*;
 
+mod cli;
 mod file_share;
+mod image;
 mod networking;
 mod provisioning;
 mod shell;
+use cli::{CliCommand, parse_cli};
 use file_share::DirectoryShare;
+use image::assert_valid_image_name;
 use networking::*;
-use provisioning::{LoginAction, env_login_actions, motd_login_action};
+use provisioning::{
+    LoginAction, env_login_actions, motd_login_action, provisioning_scripts_banner,
+};
 use shell::shell_single_quote;
 const DEBIAN_COMPRESSED_DISK_URL: &str = "https://cloud.debian.org/images/cloud/trixie/20260112-2355/debian-13-nocloud-arm64-20260112-2355.tar.xz";
 const DEBIAN_COMPRESSED_SHA: &str = "6ab9be9e6834adc975268367f2f0235251671184345c34ee13031749fdfbf66fe4c3aafd949a2d98550426090e9ac645e79009c51eb0eefc984c15786570bb38";
 const DEBIAN_COMPRESSED_SIZE_BYTES: u64 = 280901576;
 const SHARED_DIRECTORIES_TAG: &str = "shared";
 
-const BYTES_PER_MB: u64 = 1024 * 1024;
-const DEFAULT_CPU_COUNT: usize = 2;
+pub const BYTES_PER_MB: u64 = 1024 * 1024;
+pub const DEFAULT_CPU_COUNT: usize = 2;
 const DEFAULT_RAM_MB: u64 = 2048;
-const DEFAULT_RAM_BYTES: u64 = DEFAULT_RAM_MB * BYTES_PER_MB;
+pub const DEFAULT_RAM_BYTES: u64 = DEFAULT_RAM_MB * BYTES_PER_MB;
 const DEFAULT_DISK_GB: u64 = 100;
 const START_TIMEOUT: Duration = Duration::from_secs(60);
-const DEFAULT_EXPECT_TIMEOUT: Duration = Duration::from_secs(30);
+pub const DEFAULT_EXPECT_TIMEOUT: Duration = Duration::from_secs(30);
 const LOGIN_EXPECT_TIMEOUT: Duration = Duration::from_secs(120);
 const SCRIPT_ACTION_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 const LOGIN_ACTION_INPUT_CHUNK_BYTES: usize = 256;
 const LOGIN_ACTION_INPUT_CHUNK_DELAY: Duration = Duration::from_millis(10);
 const PROVISION_SUCCESS_MARKER: &str = "VIBE_PROVISION_SUCCESS";
-const DEFAULT_IMAGE_NAME: &str = "default";
+pub const DEFAULT_IMAGE_NAME: &str = "default";
 const INSTANCE_DIR_NAME: &str = ".vibe";
 const INSTANCE_DISK_IMAGE_NAME: &str = "instance.raw";
 include!(concat!(env!("OUT_DIR"), "/provisioning.rs"));
-
-fn provisioning_scripts_banner() -> String {
-    let mut scripts: Vec<String> = BUILTIN_PROVISION_SCRIPTS
-        .iter()
-        .filter(|s| s.name != "base")
-        .map(|s| format!("  @{:<10} {}", s.name, s.description))
-        .collect();
-    scripts.sort();
-
-    format!(
-        "Built-in provisioning scripts:
-
-{}",
-        scripts.join("\n")
-    )
-}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = parse_cli()?;
@@ -323,234 +308,6 @@ Provisioning creates a new named image by running (built-in) scripts. Options:
     }
 }
 
-struct CliArgs {
-    command: CliCommand,
-    version: bool,
-    help: bool,
-    no_default_mounts: bool,
-    env: HashMap<String, String>,
-    mounts: Vec<String>,
-    login_actions: Vec<LoginAction>,
-    network_mode: NetworkMode,
-    cpu_count: usize,
-    ram_bytes: u64,
-}
-
-enum CliCommand {
-    Run {
-        disk: Option<PathBuf>,
-        image: String,
-    },
-    Provision {
-        base: Option<String>,
-        image: String,
-        replace: bool,
-        scripts: Vec<ProvisionScript>,
-        cpu_count: usize,
-        ram_bytes: u64,
-    },
-}
-
-fn parse_cli() -> Result<CliArgs, Box<dyn std::error::Error>> {
-    fn os_to_string(value: OsString, flag: &str) -> Result<String, Box<dyn std::error::Error>> {
-        value
-            .into_string()
-            .map_err(|_| format!("{flag} expects valid UTF-8").into())
-    }
-
-    fn parse_ram_size(
-        parser: &mut lexopt::Parser,
-    ) -> Result<u64, Box<dyn std::error::Error + 'static>> {
-        let value: u64 = os_to_string(parser.value()?, "--ram")?.parse()?;
-        if value == 0 {
-            return Err("--ram must be >= 1".into());
-        }
-        Ok(value * BYTES_PER_MB)
-    }
-
-    fn parse_cpu_count(
-        parser: &mut lexopt::Parser,
-    ) -> Result<usize, Box<dyn std::error::Error + 'static>> {
-        let value: usize = os_to_string(parser.value()?, "--cpus")?.parse()?;
-        if value == 0 {
-            return Err("--cpus must be >= 1".into());
-        }
-        Ok(value)
-    }
-
-    fn parse_provision_command(
-        parser: &mut lexopt::Parser,
-    ) -> Result<CliCommand, Box<dyn std::error::Error>> {
-        let mut base = None;
-        let mut image = DEFAULT_IMAGE_NAME.to_string();
-        let mut image_seen = false;
-        let mut replace = false;
-        let mut scripts = Vec::new();
-        let mut cpu_count = DEFAULT_CPU_COUNT;
-        let mut ram_bytes = DEFAULT_RAM_BYTES;
-
-        while let Some(arg) = parser.next()? {
-            match arg {
-                Long("base") => {
-                    if base.is_some() {
-                        return Err("Duplicate --base".into());
-                    }
-                    base = Some(os_to_string(parser.value()?, "--base")?);
-                }
-                Long("image") => {
-                    if image_seen {
-                        return Err("Duplicate --image".into());
-                    }
-                    image_seen = true;
-                    image = os_to_string(parser.value()?, "--image")?;
-                    assert_valid_image_name(&image);
-                }
-                Long("replace") => replace = true,
-                Long("cpus") => cpu_count = parse_cpu_count(parser)?,
-                Long("ram") => ram_bytes = parse_ram_size(parser)?,
-                Value(value) => {
-                    let name = os_to_string(value, "provisioning script")?;
-                    let script = if let Some(name) = name.strip_prefix('@') {
-                        BUILTIN_PROVISION_SCRIPTS
-                            .iter()
-                            .find(|script| script.name == name)
-                            .cloned()
-                            .ok_or_else(|| -> Box<dyn std::error::Error> {
-                                format!(
-                                    "Unknown built-in provisioning script: @{name}\n\n{}",
-                                    provisioning_scripts_banner()
-                                )
-                                .into()
-                            })?
-                    } else {
-                        ProvisionScript {
-                            content: Cow::Owned(fs::read_to_string(&name).map_err(|err| {
-                                format!("Failed to read provisioning script {name}: {err}")
-                            })?),
-                            name: Cow::Owned(name),
-                            description: Cow::Borrowed(""),
-                        }
-                    };
-                    scripts.push(script);
-                }
-                _ => return Err(arg.unexpected().into()),
-            }
-        }
-
-        Ok(CliCommand::Provision {
-            base,
-            image,
-            replace,
-            scripts,
-            cpu_count,
-            ram_bytes,
-        })
-    }
-
-    let mut parser = lexopt::Parser::from_env();
-    let mut disk = None;
-    let mut command = None;
-    let mut image = DEFAULT_IMAGE_NAME.to_string();
-    let mut image_seen = false;
-    let mut version = false;
-    let mut help = false;
-    let mut no_default_mounts = false;
-    let mut env_vars = HashMap::new();
-    let mut mounts = Vec::new();
-    let mut login_actions = Vec::new();
-    let mut network_mode = NetworkMode::Nat;
-    let mut cpu_count = DEFAULT_CPU_COUNT;
-    let mut ram_bytes = DEFAULT_RAM_BYTES;
-
-    while let Some(arg) = parser.next()? {
-        match arg {
-            Long("version") => version = true,
-            Long("help") | Short('h') => help = true,
-            Long("image") => {
-                if image_seen {
-                    return Err("Duplicate --image".into());
-                }
-                image_seen = true;
-                image = os_to_string(parser.value()?, "--image")?;
-                assert_valid_image_name(&image);
-            }
-            Long("no-default-mounts") => no_default_mounts = true,
-            Long("env") => {
-                let name = os_to_string(parser.value()?, "--env")?;
-                assert!(
-                    !env_vars.contains_key(&name),
-                    "Duplicate --env value: {name}"
-                );
-                let value = env::var(&name).unwrap_or_else(|_| {
-                    panic!("--env {name} is not set or is not valid UTF-8 in the host environment")
-                });
-                assert!(
-                    !value.is_empty(),
-                    "--env {name} is empty in the host environment"
-                );
-                env_vars.insert(name, value);
-            }
-            Long("cpus") => cpu_count = parse_cpu_count(&mut parser)?,
-            Long("ram") => ram_bytes = parse_ram_size(&mut parser)?,
-            Long("mount") => {
-                mounts.push(os_to_string(parser.value()?, "--mount")?);
-            }
-            Long("network") => {
-                let value = os_to_string(parser.value()?, "--network")?;
-                network_mode = NetworkMode::parse(&value)?;
-            }
-            Long("script") => {
-                let path = os_to_string(parser.value()?, "--script")?;
-                let content = fs::read_to_string(&path)
-                    .map_err(|err| format!("Failed to read script {path}: {err}"))?;
-                login_actions.push(LoginAction::Script {
-                    name: path,
-                    content,
-                });
-            }
-            Long("send") => {
-                login_actions.push(LoginAction::Send(os_to_string(parser.value()?, "--send")?));
-            }
-            Long("expect") => {
-                let text = os_to_string(parser.value()?, "--expect")?;
-                let timeout = match parser.optional_value() {
-                    Some(value) => Duration::from_secs(os_to_string(value, "--expect")?.parse()?),
-                    None => DEFAULT_EXPECT_TIMEOUT,
-                };
-                login_actions.push(LoginAction::Expect { text, timeout });
-            }
-            Value(value) => {
-                let value = os_to_string(value, "argument")?;
-                if disk.is_none() && command.is_none() && value == "provision" {
-                    command = Some(parse_provision_command(&mut parser)?);
-                    break;
-                }
-                if disk.is_some() {
-                    return Err("Only one disk path may be provided".into());
-                }
-                disk = Some(PathBuf::from(value));
-            }
-            _ => return Err(arg.unexpected().into()),
-        }
-    }
-
-    Ok(CliArgs {
-        command: match command {
-            Some(command) => command,
-            None => CliCommand::Run { disk, image },
-        },
-        version,
-        help,
-        no_default_mounts,
-        env: env_vars,
-        mounts,
-        login_actions,
-        network_mode,
-        cpu_count,
-        ram_bytes,
-    })
-}
-
 fn script_command_and_status_marker(id: &str, script: &str) -> (String, String) {
     let marker = "VIBE_SCRIPT_EOF";
     let guest_dir = "/tmp/vibe-scripts";
@@ -578,16 +335,6 @@ printf '\\n%s\\n%s\\n' '{status_marker}' \"$status\""
     );
 
     (command, status_marker)
-}
-
-fn assert_valid_image_name(name: &str) {
-    assert!(
-        !name.is_empty()
-            && name
-                .chars()
-                .all(|c| c == '-' || c == '_' || c.is_ascii_alphanumeric()),
-        "Image name must be alphanumeric, dash, or underscore."
-    );
 }
 
 fn image_path(cache_dir: &Path, name: &str) -> PathBuf {
