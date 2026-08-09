@@ -72,6 +72,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mise_directory_share =
         DirectoryShare::new(guest_mise_cache, "/root/.local/share/mise".into(), false)?;
 
+    let context = CommandContext {
+        base_raw,
+        base_compressed,
+        cache_dir,
+        mise_directory_share,
+        args: args.clone(),
+        home,
+    };
+
     match args.command.clone() {
         CliCommand::Provision {
             base,
@@ -87,24 +96,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             scripts,
             cpu_count,
             ram_bytes,
-            cache_dir,
-            base_raw,
-            base_compressed,
-            mise_directory_share,
+            context,
             prepare_network_backend,
         ),
-        CliCommand::Run { disk, image } => handle_run_command(
-            disk,
-            image,
-            cache_dir,
-            base_raw,
-            base_compressed,
-            mise_directory_share,
-            prepare_network_backend,
-            home,
-            &args,
-        ),
+        CliCommand::Run { disk, image } => {
+            handle_run_command(disk, image, context, prepare_network_backend)
+        }
     }
+}
+
+struct CommandContext {
+    cache_dir: PathBuf,
+    base_raw: PathBuf,
+    base_compressed: PathBuf,
+    mise_directory_share: DirectoryShare,
+    args: CliArgs,
+    home: PathBuf,
 }
 
 fn ensure_instance_disk(
@@ -235,18 +242,15 @@ fn handle_provision_command(
     scripts: Vec<ProvisionScript>,
     cpu_count: usize,
     ram_bytes: u64,
-    cache_dir: PathBuf,
-    base_raw: PathBuf,
-    base_compressed: PathBuf,
-    mise_directory_share: DirectoryShare,
+    context: CommandContext,
     prepare_network_backend: impl Fn(Option<&Path>) -> PreparedNetworkBackend,
 ) -> Result<(), Box<dyn std::error::Error + 'static>> {
     let base_raw = match base {
         Some(base) if base.contains('/') => PathBuf::from(base),
-        Some(base) => image_path(&cache_dir, &base),
+        Some(base) => image_path(&context.cache_dir, &base),
         None => {
-            ensure_base_image(&base_raw, &base_compressed)?;
-            base_raw
+            ensure_base_image(&context.base_raw, &context.base_compressed)?;
+            context.base_raw
         }
     };
 
@@ -256,27 +260,21 @@ fn handle_provision_command(
 
     provision_image(
         &base_raw,
-        &image_path(&cache_dir, &image),
+        &image_path(&context.cache_dir, &image),
         replace,
         &scripts,
-        std::slice::from_ref(&mise_directory_share),
+        std::slice::from_ref(&context.mise_directory_share),
         prepare_network_backend,
         cpu_count,
         ram_bytes,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn handle_run_command(
     disk: Option<PathBuf>,
     image: String,
-    cache_dir: PathBuf,
-    base_raw: PathBuf,
-    base_compressed: PathBuf,
-    mise_directory_share: DirectoryShare,
+    context: CommandContext,
     prepare_network_backend: impl Fn(Option<&Path>) -> PreparedNetworkBackend,
-    home: PathBuf,
-    args: &CliArgs,
 ) -> Result<(), Box<dyn std::error::Error + 'static>> {
     let project_root = env::current_dir()?;
     let project_name = project_root
@@ -299,13 +297,13 @@ fn handle_run_command(
         if image != DEFAULT_IMAGE_NAME && instance_raw.exists() {
             eprintln!("Ignoring --image {image}, using {}", instance_raw.display());
         }
-        let template_raw = image_path(&cache_dir, &image);
+        let template_raw = image_path(&context.cache_dir, &image);
         if image == DEFAULT_IMAGE_NAME {
             ensure_default_image(
-                &base_raw,
-                &base_compressed,
+                &context.base_raw,
+                &context.base_compressed,
                 &template_raw,
-                std::slice::from_ref(&mise_directory_share),
+                std::slice::from_ref(&context.mise_directory_share),
                 &prepare_network_backend,
             )?;
         } else if !template_raw.exists() {
@@ -321,7 +319,7 @@ fn handle_run_command(
     let mut login_actions = Vec::new();
     let mut directory_shares = Vec::new();
 
-    if !args.no_default_mounts {
+    if !context.args.no_default_mounts {
         login_actions.push(LoginAction::Send(format!(" cd {project_name}")));
 
         // Discourage read/write of project dir subfolders within the VM.
@@ -344,7 +342,7 @@ fn handle_run_command(
             .expect("Project directory must exist"),
         );
 
-        directory_shares.push(mise_directory_share);
+        directory_shares.push(context.mise_directory_share);
         // Activate mise if applicable.
         // This is in addition to the .bashrc, since mise activation must occur after the shared tool cache is mounted.
         login_actions.push(LoginAction::Send(
@@ -354,16 +352,16 @@ fn handle_run_command(
 
         // Add default shares, if they exist
         for share in [
-            DirectoryShare::new(home.join(".m2"), "/root/.m2".into(), false),
+            DirectoryShare::new(context.home.join(".m2"), "/root/.m2".into(), false),
             DirectoryShare::new(
-                home.join(".cargo/registry"),
+                context.home.join(".cargo/registry"),
                 "/root/.cargo/registry".into(),
                 false,
             ),
-            DirectoryShare::new(home.join(".codex"), "/root/.codex".into(), false),
-            DirectoryShare::new(home.join(".claude"), "/root/.claude".into(), false),
-            DirectoryShare::new(home.join(".gemini"), "/root/.gemini".into(), false),
-            DirectoryShare::new(home.join(".pi"), "/root/.pi".into(), false),
+            DirectoryShare::new(context.home.join(".codex"), "/root/.codex".into(), false),
+            DirectoryShare::new(context.home.join(".claude"), "/root/.claude".into(), false),
+            DirectoryShare::new(context.home.join(".gemini"), "/root/.gemini".into(), false),
+            DirectoryShare::new(context.home.join(".pi"), "/root/.pi".into(), false),
         ]
         .into_iter()
         .flatten()
@@ -377,11 +375,11 @@ fn handle_run_command(
         ));
     }
 
-    for spec in &args.mounts {
+    for spec in &context.args.mounts {
         directory_shares.push(DirectoryShare::from_mount_spec(spec)?);
     }
 
-    login_actions.extend(env_login_actions(&args.env));
+    login_actions.extend(env_login_actions(&context.args.env));
 
     // Enable bash history
     login_actions.push(LoginAction::Send(
@@ -393,7 +391,7 @@ fn handle_run_command(
     }
 
     // Any user-provided login actions must come after our system ones
-    login_actions.extend(args.login_actions.iter().cloned());
+    login_actions.extend(context.args.login_actions.iter().cloned());
 
     run_vm(
         &disk_path,
@@ -401,8 +399,8 @@ fn handle_run_command(
         &login_actions,
         &directory_shares,
         prepare_network_backend,
-        args.cpu_count,
-        args.ram_bytes,
+        context.args.cpu_count,
+        context.args.ram_bytes,
     )
     .map(|_| ())
 }
