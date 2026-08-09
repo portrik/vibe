@@ -30,7 +30,9 @@ use objc2::{AnyThread, rc::Retained, runtime::ProtocolObject};
 use objc2_foundation::*;
 use objc2_virtualization::*;
 
+mod file_share;
 mod networking;
+use file_share::DirectoryShare;
 use networking::*;
 const DEBIAN_COMPRESSED_DISK_URL: &str = "https://cloud.debian.org/images/cloud/trixie/20260112-2355/debian-13-nocloud-arm64-20260112-2355.tar.xz";
 const DEBIAN_COMPRESSED_SHA: &str = "6ab9be9e6834adc975268367f2f0235251671184345c34ee13031749fdfbf66fe4c3aafd949a2d98550426090e9ac645e79009c51eb0eefc984c15786570bb38";
@@ -61,70 +63,6 @@ enum LoginAction {
     Script { name: String, content: String },
 }
 use LoginAction::*;
-
-#[derive(Clone)]
-struct DirectoryShare {
-    host: PathBuf,
-    guest: PathBuf,
-    read_only: bool,
-}
-
-impl DirectoryShare {
-    fn new(
-        host: PathBuf,
-        mut guest: PathBuf,
-        read_only: bool,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
-        if !host.exists() {
-            return Err(format!("Host path does not exist: {}", host.display()).into());
-        }
-        if !guest.is_absolute() {
-            guest = PathBuf::from("/root").join(guest);
-        }
-        Ok(Self {
-            host,
-            guest,
-            read_only,
-        })
-    }
-
-    fn from_mount_spec(spec: &str) -> Result<Self, Box<dyn std::error::Error>> {
-        let parts: Vec<&str> = spec.split(':').collect();
-        if parts.len() < 2 || parts.len() > 3 {
-            return Err(format!("Invalid mount spec: {spec}").into());
-        }
-        let host = PathBuf::from(parts[0]);
-        let guest = PathBuf::from(parts[1]);
-        let read_only = if parts.len() == 3 {
-            match parts[2] {
-                "read-only" => true,
-                "read-write" => false,
-                _ => {
-                    return Err(format!(
-                        "Invalid mount mode '{}'; expected read-only or read-write",
-                        parts[2]
-                    )
-                    .into());
-                }
-            }
-        } else {
-            false
-        };
-        DirectoryShare::new(host, guest, read_only)
-    }
-
-    fn tag(&self) -> String {
-        let path_str = self.host.to_string_lossy();
-        let hash = path_str.bytes().fold(5381u64, |h, b| {
-            h.wrapping_mul(33).wrapping_add(u64::from(b))
-        });
-        let base_name = self
-            .host
-            .file_name()
-            .map_or("share".into(), |s| s.to_string_lossy());
-        format!("{base_name}_{hash:016x}")
-    }
-}
 
 fn provisioning_scripts_banner() -> String {
     let mut scripts: Vec<String> = BUILTIN_PROVISION_SCRIPTS
@@ -699,12 +637,12 @@ fn motd_login_action(directory_shares: &[DirectoryShare]) -> Option<LoginAction>
     let mut output = String::new();
     output.push_str(
         "
-░▒▓█▓▒░░▒▓█▓▒░▒▓█▓▒░▒▓███████▓▒░░▒▓████████▓▒░ 
-░▒▓█▓▒░░▒▓█▓▒░▒▓█▓▒░▒▓█▓▒░░▒▓█▓▒░▒▓█▓▒░        
- ░▒▓█▓▒▒▓█▓▒░░▒▓█▓▒░▒▓█▓▒░░▒▓█▓▒░▒▓█▓▒░        
- ░▒▓█▓▒▒▓█▓▒░░▒▓█▓▒░▒▓███████▓▒░░▒▓██████▓▒░   
-  ░▒▓█▓▓█▓▒░ ░▒▓█▓▒░▒▓█▓▒░░▒▓█▓▒░▒▓█▓▒░        
-  ░▒▓█▓▓█▓▒░ ░▒▓█▓▒░▒▓█▓▒░░▒▓█▓▒░▒▓█▓▒░        
+░▒▓█▓▒░░▒▓█▓▒░▒▓█▓▒░▒▓███████▓▒░░▒▓████████▓▒░
+░▒▓█▓▒░░▒▓█▓▒░▒▓█▓▒░▒▓█▓▒░░▒▓█▓▒░▒▓█▓▒░
+ ░▒▓█▓▒▒▓█▓▒░░▒▓█▓▒░▒▓█▓▒░░▒▓█▓▒░▒▓█▓▒░
+ ░▒▓█▓▒▒▓█▓▒░░▒▓█▓▒░▒▓███████▓▒░░▒▓██████▓▒░
+  ░▒▓█▓▓█▓▒░ ░▒▓█▓▒░▒▓█▓▒░░▒▓█▓▒░▒▓█▓▒░
+  ░▒▓█▓▓█▓▒░ ░▒▓█▓▒░▒▓█▓▒░░▒▓█▓▒░▒▓█▓▒░
    ░▒▓██▓▒░  ░▒▓█▓▒░▒▓███████▓▒░░▒▓████████▓▒░
 
 ",
