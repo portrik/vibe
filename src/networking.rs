@@ -12,6 +12,8 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
+use crate::provisioning::create_pipe;
+
 const USERNET_HELPER: &[u8] = include_bytes!(env!("BUNDLED_USERNET_HELPER_PATH"));
 
 const USERNET_HELPER_FD: RawFd = 3;
@@ -73,7 +75,7 @@ impl NetworkMode {
                 let (vm_socket_fd, helper_socket_fd) = create_datagram_pair();
                 let helper_raw_fd = helper_socket_fd.as_raw_fd();
 
-                let (helper_liveness_read_fd, helper_liveness_write_fd) = crate::create_pipe();
+                let (helper_liveness_read_fd, helper_liveness_write_fd) = create_pipe();
                 let helper_liveness_raw_fd = helper_liveness_read_fd.as_raw_fd();
 
                 unsafe {
